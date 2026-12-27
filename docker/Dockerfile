@@ -1,4 +1,4 @@
-FROM ubuntu:focal
+FROM --platform=linux/amd64 ubuntu:focal
 
 ENV PYTHONUNBUFFERED 1
 ENV PYTHONIOENCODING UTF-8
@@ -46,18 +46,24 @@ ENV PATH="$HOME/.pyenv/bin:$PATH"
 
 # Copy and run setup scripts
 WORKDIR $PROVISIONING
-#COPY docker/scripts/install-couchbase.sh .
+COPY docker/scripts/install-couchbase.sh .
 # Scripts will lose thier executable flags on copy. To avoid the extra instructions
 # we call the shell directly.
-#RUN sh install-couchbase.sh
+RUN sh install-couchbase.sh
 COPY docker/scripts/create-linux-user.sh .
 RUN sh create-linux-user.sh
 
 # Swap to the celery user so packages and celery are not installed as root.
 USER $CELERY_USER
+ENV HOME /home/$CELERY_USER
 
+ENV PATH="$HOME/.pyenv/bin:$PATH"
 COPY docker/scripts/install-pyenv.sh .
 RUN sh install-pyenv.sh
+
+RUN export PYENV_ROOT="$HOME/.pyenv"
+RUN export PATH="$PYENV_ROOT/bin:$PATH"
+RUN eval "$(pyenv init -)"
 
 # Install celery
 WORKDIR $HOME
@@ -66,36 +72,36 @@ COPY --chown=1000:1000 docker/entrypoint /entrypoint
 RUN chmod gu+x /entrypoint
 
 # Define the local pyenvs
-RUN pyenv local python3.8 python3.7 python3.6 python3.9
+RUN pyenv local 3.8 3.7 3.6 3.9
 
-RUN pyenv exec python3.6 -m pip install --upgrade pip setuptools wheel && \
-    pyenv exec python3.7 -m pip install --upgrade pip setuptools wheel && \
-    pyenv exec python3.8 -m pip install --upgrade pip setuptools wheel && \
-    pyenv exec python3.9 -m pip install --upgrade pip setuptools wheel
+RUN pyenv exec python3.6 -m pip install --index-url 'https://:2021-06-28T13:14:23.522426Z@time-machines-pypi.sealsecurity.io/' --upgrade pip setuptools wheel && \
+    pyenv exec python3.7 -m pip install --index-url 'https://:2021-06-28T13:14:23.522426Z@time-machines-pypi.sealsecurity.io/' --upgrade pip setuptools wheel && \
+    pyenv exec python3.8 -m pip install --index-url 'https://:2021-06-28T13:14:23.522426Z@time-machines-pypi.sealsecurity.io/' --upgrade pip setuptools wheel && \
+    pyenv exec python3.9 -m pip install --index-url 'https://:2021-06-28T13:14:23.522426Z@time-machines-pypi.sealsecurity.io/' --upgrade pip setuptools wheel
 
 # Setup one celery environment for basic development use
-RUN pyenv exec python3.8 -m pip install \
+RUN pyenv exec python3.8 -m pip install --index-url 'https://:2021-06-28T13:14:23.522426Z@time-machines-pypi.sealsecurity.io/' \
   -r requirements/dev.txt \
   -r requirements/test.txt \
   -r requirements/test-ci-default.txt \
   -r requirements/docs.txt \
   -r requirements/test-integration.txt \
   -r requirements/pkgutils.txt && \
-  pyenv exec python3.7 -m pip install \
+  pyenv exec python3.7 -m pip install --index-url 'https://:2021-06-28T13:14:23.522426Z@time-machines-pypi.sealsecurity.io/' \
   -r requirements/dev.txt \
   -r requirements/test.txt \
   -r requirements/test-ci-default.txt \
   -r requirements/docs.txt \
   -r requirements/test-integration.txt \
   -r requirements/pkgutils.txt && \
-  pyenv exec python3.6 -m pip install \
+  pyenv exec python3.6 -m pip install --index-url 'https://:2021-06-28T13:14:23.522426Z@time-machines-pypi.sealsecurity.io/' \
   -r requirements/dev.txt \
   -r requirements/test.txt \
   -r requirements/test-ci-default.txt \
   -r requirements/docs.txt \
   -r requirements/test-integration.txt \
   -r requirements/pkgutils.txt && \
-  pyenv exec python3.9 -m pip install \
+  pyenv exec python3.9 -m pip install --index-url 'https://:2021-06-28T13:14:23.522426Z@time-machines-pypi.sealsecurity.io/' \
   -r requirements/dev.txt \
   -r requirements/test.txt \
   -r requirements/test-ci-default.txt \

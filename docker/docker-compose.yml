@@ -33,7 +33,7 @@ services:
     image: redis:5.0.6
 
   dynamodb:
-    image: dwmkerr/dynamodb:38
+    image: amazon/dynamodb-local:1.16.0
 
   azurite:
     image: mcr.microsoft.com/azure-storage/azurite:3.10.0

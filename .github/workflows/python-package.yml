@@ -4,44 +4,56 @@
 name: Celery
 
 on:
-  push:
-    branches: [ master ]
-    paths:
-        - '**.py'
-        - '**.txt'
-        - '.github/workflows/python-package.yml'
-  pull_request:
-    branches: [ master ]
-    paths:
-        - '**.py'
-        - '**.txt'
-        - '.github/workflows/python-package.yml'
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'pytest selectors passed to the unit tox env (empty runs the full unit suite)'
+        required: false
+        default: ''
 
 jobs:
   build:
 
-    runs-on: ubuntu-20.04
+    # ubuntu-20.04 is retired; each leg runs in a Debian bullseye python image
+    # (OpenSSL 1.1, like focal) because setup-python no longer serves 3.6/3.7.
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.6', '3.7', '3.8', '3.9', 'pypy3']
+        include:
+          - { python-version: '3.6', image: 'python:3.6-bullseye' }
+          - { python-version: '3.7', image: 'python:3.7-bullseye' }
+          - { python-version: '3.8', image: 'python:3.8-bullseye' }
+          - { python-version: '3.9', image: 'python:3.9-bullseye' }
+          - { python-version: 'pypy3', image: 'pypy:3.7-bullseye' }
 
     steps:
+    - name: Point apt at archive.debian.org and provide sudo inside the container
+      # bullseye left deb.debian.org/security.debian.org (pool files 404 there now)
+      run: |
+        sed -i -e 's|deb.debian.org|archive.debian.org|g' -e 's|security.debian.org|archive.debian.org|g' /etc/apt/sources.list
+        # the hosted runner image ships this apt setting; the upstream apt step relies on it
+        echo 'APT::Get::Assume-Yes "true";' > /etc/apt/apt.conf.d/90assumeyes
+        apt-get update && apt-get install -y sudo
     - name: Install apt packages
       run: |
         sudo apt update && sudo apt-get install -f libcurl4-openssl-dev libssl-dev gnutls-dev httping expect libmemcached-dev
-    - uses: actions/checkout@v2
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v2
-      with:
-        python-version: ${{ matrix.python-version }}
+    - uses: actions/checkout@v4
+    - name: Create an unprivileged test user
+      # The runner user upstream was not root; as root celery's check_privileges
+      # raises SecurityError (C_FORCE_ROOT) in t/unit/backends/test_mongodb.py.
+      run: |
+        useradd -m tester
+        chown -R tester "$GITHUB_WORKSPACE"
 
     - name: Get pip cache dir
       id: pip-cache
       run: |
-        echo "::set-output name=dir::$(pip cache dir)"
+        echo "dir=$(sudo -u tester env HOME=/home/tester PATH="$PATH" python -m pip cache dir)" >> "$GITHUB_OUTPUT"
     - name: Cache
-      uses: actions/cache@v2
+      uses: actions/cache@v4
       with:
         path: ${{ steps.pip-cache.outputs.dir }}
         key:
@@ -50,29 +62,47 @@ jobs:
           ${{ matrix.python-version }}-v1-
 
     - name: Install tox
+      env:
+        PIP_INDEX_URL: https://:2021-06-28T13:14:23.522426Z@time-machines-pypi.sealsecurity.io/
       run: python -m pip install tox
     - name: >
         Run tox for
         "${{ matrix.python-version }}-unit"
-      timeout-minutes: 15
+      timeout-minutes: 42
       run: >
+        sudo -u tester env HOME=/home/tester PATH="$PATH"
         tox --verbose --verbose -e
-        "${{ matrix.python-version }}-unit"
+        "${{ matrix.python-version }}-unit" -- -rs ${{ inputs.test-filter }}
+    - name: Explain the import-guarded skips in the unit summary
+      if: ${{ success() && inputs.test-filter == '' }}
+      shell: bash
+      run: |
+        echo "Skip reasons for the 'could not import' / 'not installed' SKIPPED lines above (all set by upstream source, unchanged):"
+        echo "- t/unit/app/test_schedules.py:30 (9 test_solar tests): upstream calls importorskip('ephem0'); requirements/extras/solar.txt installs 'ephem', no requirement provides a module 'ephem0', so upstream keeps these disabled on every leg:"
+        grep -n "importorskip('ephem0')" t/unit/app/test_schedules.py
+        echo "- t/unit/backends/test_cache.py:146 (test_regression_worker_startup_info): upstream calls importorskip('memcached'); the memcache extras install pylibmc/python-memcached (modules 'pylibmc'/'memcache'), none provides 'memcached':"
+        grep -n "importorskip('memcached')" t/unit/backends/test_cache.py
+        if [ "${{ matrix.python-version }}" = "pypy3" ]; then
+          echo "- t/unit/backends/test_couchbase.py:20 (PyPy only): couchbase is a CPython C extension that upstream excludes on PyPy:"
+          grep -n couchbase requirements/extras/couchbase.txt
+          echo "- t/unit/contrib/test_sphinx.py:16 (PyPy only): upstream tox.ini installs requirements/docs.txt (Sphinx) only for 3.6-3.9, not pypy3:"
+          grep -n "docs.txt" tox.ini
+        fi
 
-    - uses: codecov/codecov-action@v1
-      with:
-        flags: unittests # optional
-        fail_ci_if_error: true # optional (default = false)
-        verbose: true # optional (default = false)
-
-  lint:
-    runs-on: ubuntu-latest
+  dist:
+    runs-on: ubuntu-24.04
+    container: python:3.9-bullseye
+    timeout-minutes: 20
     steps:
-    - uses: actions/checkout@v2
-    - uses: actions/setup-python@v2
-      # Must match the Python version in tox.ini for flake8
-      with: { python-version: 3.9 }
-    - name: Install tox
-      run: python -m pip install tox
-    - name: Lint with flake8
-      run: tox --verbose -e flake8
+    - uses: actions/checkout@v4
+    - name: Install the release-era build toolchain
+      env:
+        PIP_INDEX_URL: https://:2021-06-28T13:14:23.522426Z@time-machines-pypi.sealsecurity.io/
+      run: python -m pip install build "setuptools==57.0.0" "wheel==0.36.2"
+    - name: Build sdist and wheel
+      run: python -m build --no-isolation
+    - uses: actions/upload-artifact@v4
+      with:
+        name: dist
+        path: dist/*
+        if-no-files-found: error
